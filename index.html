@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🥛 दूध का हिसाब (Live)</title>
+<style>
+    :root { --primary:#10b981; --dark:#059669; }
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family: system-ui, Arial, sans-serif; background: #f0fdf4; color:#1f2937; }
+    .header { background:linear-gradient(135deg,var(--dark),var(--primary)); color:#fff; padding:15px 20px; display:flex; justify-content:space-between; align-items:center; position:sticky; top:0; z-index:100; }
+    .card { background:#fff; margin:12px; padding:18px; border-radius:18px; box-shadow:0 8px 25px rgba(0,0,0,0.08); }
+    .btn { width:100%; padding:14px; background:var(--primary); color:#fff; border:none; border-radius:12px; font-size:17px; font-weight:700; margin:8px 0; cursor: pointer; }
+    .btn-gray { background:#6b7280; padding:10px 16px; font-size:14px; border-radius:10px; color:white; cursor: pointer; border: none; }
+    .customer-item { padding:16px; background:#f8fafc; margin:8px 0; border-radius:14px; display:flex; justify-content:space-between; align-items:center; cursor:pointer; font-weight:600; border: 1px solid #e2e8f0; }
+    table { width:100%; border-collapse:collapse; margin-top:10px; }
+    th, td { padding:12px 8px; text-align:center; border-bottom:1px solid #e2e8f0; }
+    th { background:#ecfdf5; color:var(--dark); }
+    input[type=number] { width:100%; text-align:center; padding:8px; border:2px solid #e2e8f0; border-radius:8px; font-size:16px; }
+    input:focus { border-color:var(--primary); outline:none; }
+    .hidden { display:none; }
+</style>
+
+<script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+</head>
+<body>
+
+<div class="header">
+    <h3 style="margin:0;">🥛 दूध का हिसाब</h3>
+    <div>
+        <span id="syncStatus" style="font-size:13px;">🔄 Connecting...</span>
+        <button onclick="exportData()" class="btn-gray" style="margin-left:8px;">📤 Backup</button>
+    </div>
+</div>
+
+<div id="customers" class="card">
+    <button onclick="addCustomer()" class="btn">+ नया ग्राहक जोड़ें</button>
+    <div id="list"></div>
+</div>
+
+<div id="detail" class="card hidden">
+    <button onclick="back()" class="btn-gray">⬅ वापस</button>
+    <h3 id="custName" style="text-align:center; color:#059669; margin:12px 0; font-size: 24px;"></h3>
+
+    <button onclick="unlockEditing()" id="unlockBtn" class="btn" style="background:#64748b;">🔓 दूध भरने/सुधारने की अनुमति लें</button>
+
+    <div style="display:flex; gap:10px; margin:15px 0;">
+        <select id="year" onchange="updateMonthDropdown()" style="flex:1;padding:12px;border-radius:10px;border:2px solid #e2e8f0;font-size:16px;"></select>
+        <select id="month" onchange="loadData()" style="flex:1;padding:12px;border-radius:10px;border:2px solid #e2e8f0;font-size:16px;"></select>
+    </div>
+
+    <table>
+        <thead><tr><th>दिन</th><th>सुबह</th><th>शाम</th><th>कुल</th></tr></thead>
+        <tbody id="tableBody"></tbody>
+    </table>
+
+    <div style="background:#d1fae5; padding:15px; border-radius:12px; margin-top:20px; text-align:center; border: 2px dashed #10b981;">
+        <p style="margin:0; font-weight:700; color:#065f46;">
+            इस महीने: <span id="monthTotal" style="font-size:24px;">0.0</span> KG
+        </p>
+    </div>
+    
+    <div style="background:#e0f2fe; padding:15px; border-radius:12px; margin-top:10px; text-align:center; border: 2px dashed #0ea5e9;">
+        <p style="margin:0; font-weight:700; color:#0369a1;">
+            कुल (सभी महीने): <span id="grandTotal" style="font-size:24px;">0.0</span> KG
+        </p>
+    </div>
+</div>
+
+<script>
+// ==================== FIREBASE CONFIG ====================
+const firebaseConfig = {
+  apiKey: "AIzaSyC6dE0_ECVxLAC7TE3iGEO3E3ZcGyXP1R4",
+  authDomain: "milk-recorder-8f3a7.firebaseapp.com",
+  databaseURL: "https://milk-recorder-8f3a7-default-rtdb.firebaseio.com",
+  projectId: "milk-recorder-8f3a7",
+  storageBucket: "milk-recorder-8f3a7.firebasestorage.app",
+  messagingSenderId: "824373219801",
+  appId: "1:824373219801:web:bf2e7224fdbe357708c9c8",
+  measurementId: "G-JW1P3TNFVD"
+};
+// ========================================================
+
+if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+let customers = [];
+let milkData = {};
+let currentCustomer = null;
+let unlocked = false;
+let storedPass = localStorage.getItem("doodhPass");
+
+const MONTH_NAMES = {jan:"जनवरी",feb:"फरवरी",mar:"मार्च",apr:"अप्रैल",may:"मई",jun:"जून",jul:"जुलाई",aug:"अगस्त",sep:"सितंबर",oct:"अक्टूबर",nov:"नवंबर",dec:"दिसंबर"};
+const MONTH_LIST = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+
+// Real-time Sync
+db.ref("doodh_hisab_live/customers").on("value", snap => {
+    customers = snap.val() || [];
+    loadCustomers();
+    document.getElementById("syncStatus").innerText = "✅ Live";
+});
+
+db.ref("doodh_hisab_live/milkData").on("value", snap => {
+    milkData = snap.val() || {};
+    if (currentCustomer) loadData();
+});
+
+function saveCustomers() { db.ref("doodh_hisab_live/customers").set(customers); }
+function saveMilk() { db.ref("doodh_hisab_live/milkData").set(milkData); }
+
+// Password
+function checkPass() {
+    if (!storedPass) {
+        let p = prompt("पहली बार एडमिन पासवर्ड बनाएं (याद रखें!):");
+        if (!p) return false;
+        storedPass = btoa(p);
+        localStorage.setItem("doodhPass", storedPass);
+    }
+    let entered = prompt("🔑 एडमिन पासवर्ड डालें:");
+    if (entered && btoa(entered) === storedPass) return true;
+    alert("❌ गलत पासवर्ड!");
+    return false;
+}
+
+function unlockEditing() {
+    if (checkPass()) {
+        unlocked = true;
+        document.getElementById("unlockBtn").style.display = "none";
+        updateMonthDropdown();
+        loadData();
+    }
+}
+
+// Helpers
+function isLeapYear(y) { return (y%4===0 && y%100!==0) || (y%400===0); }
+function getDays(m, y) {
+    if (m==="feb") return isLeapYear(y) ? 29 : 28;
+    if (["apr","jun","sep","nov"].includes(m)) return 30;
+    return 31;
+}
+
+// Dynamic Years
+function getActiveYears(id) {
+    let years = new Set();
+    const currentY = new Date().getFullYear();
+    years.add(currentY);
+    years.add(currentY - 1);
+    for (let k in milkData) {
+        if (k.startsWith(`${id}_`)) {
+            years.add(parseInt(k.split('_')[1]));
+        }
+    }
+    return Array.from(years).sort((a,b) => b - a);
+}
+
+// UI Functions
+function loadCustomers() {
+    const listEl = document.getElementById("list");
+    listEl.innerHTML = customers.length ? "" : "<p style='text-align:center;padding:20px;color:#64748b;'>अभी कोई ग्राहक नहीं है</p>";
+    customers.forEach(c => {
+        listEl.innerHTML += `
+        <div class="customer-item" onclick="openCustomer(${c.id})">
+            <span>👤 ${c.name}</span>
+            <span onclick="event.stopPropagation();deleteCustomer(${c.id});" style="background:#fee2e2;color:#ef4444;padding:4px 10px;border-radius:8px;font-size:16px;">🗑</span>
+        </div>`;
+    });
+}
+
+function addCustomer() {
+    if (!checkPass()) return;
+    let name = prompt("नए ग्राहक का नाम डालें:");
+    if (name) {
+        customers.push({id: Date.now(), name: name.trim()});
+        saveCustomers();
+    }
+}
+
+function deleteCustomer(id) {
+    if (!checkPass()) return;
+    if (!confirm("क्या आप सच में इस ग्राहक का पूरा हिसाब डिलीट करना चाहते हैं?")) return;
+    customers = customers.filter(c => c.id !== id);
+    for (let k in milkData) {
+        if (k.startsWith(id + "_")) delete milkData[k];
+    }
+    saveCustomers();
+    saveMilk();
+}
+
+function updateMonthDropdown() {
+    const y = document.getElementById("year").value;
+    const monthEl = document.getElementById("month");
+    monthEl.innerHTML = "";
+
+    if (unlocked) {
+        MONTH_LIST.forEach(m => {
+            monthEl.innerHTML += `<option value="${m}">${MONTH_NAMES[m]}</option>`;
+        });
+    } else {
+        let activeMonths = [];
+        for (let k in milkData) {
+            if (k.startsWith(`${currentCustomer.id}_${y}_`)) {
+                let m = k.split("_")[2];
+                let hasData = false;
+                for (let d in milkData[k]) {
+                    if ((parseFloat(milkData[k][d].s)||0) > 0 || (parseFloat(milkData[k][d].e)||0) > 0) {
+                        hasData = true; break;
+                    }
+                }
+                if (hasData && !activeMonths.includes(m)) activeMonths.push(m);
+            }
+        }
+        activeMonths.sort((a,b) => MONTH_LIST.indexOf(a) - MONTH_LIST.indexOf(b));
+        
+        if (activeMonths.length === 0) {
+            monthEl.innerHTML = `<option value="">कोई डेटा नहीं</option>`;
+        } else {
+            activeMonths.forEach(m => monthEl.innerHTML += `<option value="${m}">${MONTH_NAMES[m]}</option>`);
+        }
+    }
+    loadData();
+}
+
+function openCustomer(id) {
+    currentCustomer = customers.find(c => c.id === id);
+    unlocked = false;
+    document.getElementById("customers").classList.add("hidden");
+    document.getElementById("detail").classList.remove("hidden");
+    document.getElementById("custName").innerText = currentCustomer.name;
+    document.getElementById("unlockBtn").style.display = "block";
+
+    const yearEl = document.getElementById("year");
+    yearEl.innerHTML = "";
+    getActiveYears(id).forEach(y => {
+        yearEl.innerHTML += `<option value="${y}">${y}</option>`;
+    });
+
+    updateMonthDropdown();
+}
+
+function loadData() {
+    const y = document.getElementById("year").value;
+    const m = document.getElementById("month").value;
+    
+    if (!y || !m) {
+        document.getElementById("tableBody").innerHTML = "<tr><td colspan='4' style='color:#64748b; padding:20px;'>इस साल कोई दूध नहीं लिया</td></tr>";
+        document.getElementById("monthTotal").innerText = "0.0";
+        return;
+    }
+
+    const key = `${currentCustomer.id}_${y}_${m}`;
+    const data = milkData[key] || {};
+    const days = getDays(m, parseInt(y));
+
+    let html = "";
+    let total = 0;
+
+    for (let i = 1; i <= days; i++) {
+        const d = data[i] || {s:0, e:0};
+        const sum = (parseFloat(d.s)||0) + (parseFloat(d.e)||0);
+        if (!unlocked && sum === 0) continue;
+
+        total += sum;
+
+        const sInput = unlocked ? `<input type="number" step="0.1" value="${d.s||''}" oninput="saveDay(${i},'s',this.value)">` : (d.s || '-');
+        const eInput = unlocked ? `<input type="number" step="0.1" value="${d.e||''}" oninput="saveDay(${i},'e',this.value)">` : (d.e || '-');
+
+        html += `<tr>
+            <td><b>${i}</b></td>
+            <td style="color:#059669; font-weight:bold;">${sInput}</td>
+            <td style="color:#0369a1; font-weight:bold;">${eInput}</td>
+            <td><b style="font-size:17px;">${sum ? sum.toFixed(1) : '-'}</b></td>
+        </tr>`;
+    }
+
+    if (html === "") html = "<tr><td colspan='4' style='color:#64748b; padding:20px;'>इस महीने कोई दूध नहीं लिया</td></tr>";
+
+    document.getElementById("tableBody").innerHTML = html;
+    document.getElementById("monthTotal").innerText = total.toFixed(1);
+
+    // Grand Total
+    let grand = 0;
+    for (let k in milkData) {
+        if (k.startsWith(currentCustomer.id + "_")) {
+            for (let d in milkData[k]) {
+                const dayData = milkData[k][d];
+                grand += (parseFloat(dayData.s)||0) + (parseFloat(dayData.e)||0);
+            }
+        }
+    }
+    document.getElementById("grandTotal").innerText = grand.toFixed(1);
+}
+
+function saveDay(day, type, val) {
+    const y = document.getElementById("year").value;
+    const m = document.getElementById("month").value;
+    const key = `${currentCustomer.id}_${y}_${m}`;
+    if (!milkData[key]) milkData[key] = {};
+    if (!milkData[key][day]) milkData[key][day] = {s:0, e:0};
+    milkData[key][day][type] = parseFloat(val) || 0;
+    saveMilk();
+}
+
+function back() {
+    document.getElementById("detail").classList.add("hidden");
+    document.getElementById("customers").classList.remove("hidden");
+    currentCustomer = null;
+    unlocked = false;
+}
+
+function exportData() {
+    const blob = new Blob([JSON.stringify({customers, milkData}, null, 2)], {type: "application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `doodh_backup_${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+}
+</script>
+</body>
+</html>
